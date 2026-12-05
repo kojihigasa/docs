@@ -28,8 +28,16 @@ responses.
   * **prefix** (*Optional* *[* *str* *]*) – Prefix for the keys for this message data.
     Defaults to None and will be replaced with the index name.
   * **vectorizer** (*Optional* *[* *BaseVectorizer* *]*) – The vectorizer used to create embeddings.
+    Pass one explicitly. Omitting it is deprecated: it falls back to
+    `HFTextVectorizer(model="sentence-transformers/all-mpnet-base-v2")`
+    with a `DeprecationWarning`, and a future major release will make it
+    required. Data already stored under the fallback only matches queries
+    embedded with that same model.
   * **distance_threshold** (*float*) – The maximum semantic distance to be
-    included in the context. Defaults to 0.3.
+    included in the context, in Redis COSINE units [0-2]. The threshold is compared with the
+    distance Redis reports, which on FLOAT16 and BFLOAT16 vectors can
+    fall a little outside [0-2], so 0 and 2 are not exact at the edges.
+    Defaults to 0.3.
   * **redis_client** (*Optional* *[* *Redis* *]*) – A Redis client instance. Defaults to
     None.
   * **redis_url** (*str* *,* *optional*) – The redis url. Defaults to redis://localhost:6379.
@@ -39,14 +47,19 @@ responses.
     the semantic message index. Defaults to false.
   * **create_index** (*bool*) – Whether RedisVL creates and validates the index.
     When False the constructor issues no index command at all: the
-    index must already exist with a compatible schema, and a live
+    index must already exist with a compatible schema, including a
+    COSINE vector field, since thresholds are COSINE distances, and a live
     index whose prefix or storage type differs is not detected –
     which produces empty results rather than an error. See
     [`SemanticCache`]({{< relref "cache/#semanticcache" >}}) for a worked
     example, and [Install RedisVL]({{< relref "../user_guide/installation" >}}) for the ACL details.
     Defaults to True.
 * **Raises:**
-  **ValueError** – If both create_index is False and overwrite is True.
+  * **TypeError** – If the distance threshold is not a real number, or is a
+        bool.
+  * **ValueError** – If the distance threshold is not between 0 and 2
+        (Redis COSINE distance), or is NaN.
+  * **ValueError** – If both create_index is False and overwrite is True.
 
 The proposed schema will support a single vector embedding constructed
 from either the prompt or response in a single string.
@@ -163,7 +176,8 @@ context to the next LLM call.
   * **session_tag** (*Optional* *[* *str* *]*) – Tag of the entries linked to a specific
     conversation session. Defaults to instance ULID.
   * **distance_threshold** (*Optional* *[* *float* *]*) – The threshold for semantic
-    vector distance.
+    vector distance, in Redis COSINE units [0-2]. Defaults to None,
+    which uses the history’s threshold.
   * **fall_back** (*bool*) – Whether to drop back to recent conversation history
     if no relevant context is found.
   * **raw** (*bool*) – Whether to return the full Redis hash entry or just the
@@ -176,9 +190,25 @@ context to the next LLM call.
   list of prompts and responses in JSON containing the most relevant.
 * **Return type:**
   Union[List[str], List[Dict[str,str]]
+* **Raises:**
+  * **ValueError** – If top_k is not an integer greater or equal to 0, or if
+        role contains invalid values.
+  * **TypeError** – If distance_threshold is not a real number, or is a bool.
+  * **ValueError** – If distance_threshold is not between 0 and 2, or is NaN.
 
-Raises ValueError: if top_k is not an integer greater or equal to 0,
-: or if role contains invalid values.
+#### `set_distance_threshold(threshold)`
+
+Set the history’s semantic distance threshold.
+
+* **Parameters:**
+  **threshold** (*float*) – The maximum semantic distance to be included in
+  the context, in Redis COSINE units [0-2].
+* **Raises:**
+  * **TypeError** – If the threshold is not a real number, or is a bool.
+  * **ValueError** – If the threshold is not between 0 and 2 (Redis COSINE
+        distance), or is NaN.
+* **Return type:**
+  None
 
 #### `store(prompt, response, session_tag=None)`
 
@@ -196,7 +226,10 @@ in sequential ordering after retrieval.
 
 #### `property messages: list[str] | list[dict[str, str]]`
 
-Returns the full message history.
+Returns every message in the current session, oldest first.
+
+The result is not bounded. For a bounded read of the latest messages,
+use `get_recent(top_k=...)`.
 
 ## MessageHistory
 
@@ -235,6 +268,45 @@ responses.
     example, and [Install RedisVL]({{< relref "../user_guide/installation" >}}) for the ACL details.
     Defaults to True.
 
+#### `async aadd_message(message, session_tag=None)`
+
+Async version of [add_message](#add_message).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
+* **Parameters:**
+  * **message** (*dict* *[* *str* *,* *str* *]*)
+  * **session_tag** (*str* *|* *None*)
+* **Return type:**
+  None
+
+#### `async aadd_messages(messages, session_tag=None)`
+
+Async version of [add_messages](#add_messages).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
+* **Parameters:**
+  * **messages** (*list* *[* *dict* *[* *str* *,* *str* *]* *]*)
+  * **session_tag** (*str* *|* *None*)
+* **Return type:**
+  None
+
+#### `async aclear()`
+
+Async version of [clear](#clear).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
+* **Return type:**
+  None
+
+#### `async acount(session_tag=None)`
+
+Async version of [count](#count).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
 #### `add_message(message, session_tag=None)`
 
 Insert a single prompt or response into the message history.
@@ -258,6 +330,57 @@ in sequential ordering after retrieval.
   * **messages** (*List* *[* *Dict* *[* *str* *,* *str* *]* *]*) – The list of user prompts and LLM responses.
   * **session_tag** (*Optional* *[* *str* *]*) – Tag to be added to entries to link to a specific
     conversation session. Defaults to instance ULID.
+* **Return type:**
+  None
+
+#### `async adisconnect()`
+
+Close the async Redis connection opened by the async methods.
+
+* **Return type:**
+  None
+
+#### `async adrop(id=None)`
+
+Async version of [drop](#drop).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
+* **Parameters:**
+  **id** (*str* *|* *None*)
+* **Return type:**
+  None
+
+#### `async aget_recent(top_k=5, as_text=False, raw=False, session_tag=None, role=None)`
+
+Async version of [get_recent](#get_recent): the same query on an
+[`AsyncSearchIndex`]({{< relref "searchindex/#asyncsearchindex" >}}), without blocking the loop.
+
+Pass `redis_url` rather than a client to the history if you need the
+async methods over Sentinel or Redis Cluster: those clients cannot be
+converted to their async form. The async client is
+bound to the event loop that made the first call, so call
+[adisconnect](#adisconnect) before switching loops.
+
+* **Parameters:**
+  * **top_k** (*int*)
+  * **as_text** (*bool*)
+  * **raw** (*bool*)
+  * **session_tag** (*str* *|* *None*)
+  * **role** (*str* *|* *list* *[* *str* *]*  *|* *None*)
+* **Return type:**
+  list[str] | list[dict[str, str]]
+
+#### `async astore(prompt, response, session_tag=None)`
+
+Async version of [store](#store).
+
+See [aget_recent](#aget_recent) for the connection caveats.
+
+* **Parameters:**
+  * **prompt** (*str*)
+  * **response** (*str*)
+  * **session_tag** (*str* *|* *None*)
 * **Return type:**
   None
 
@@ -343,6 +466,19 @@ in sequential ordering after retrieval.
 * **Return type:**
   None
 
+#### `property aindex: `[`AsyncSearchIndex`]({{< relref "searchindex/#asyncsearchindex" >}})`  | None`
+
+The AsyncSearchIndex used by the async methods, once created.
+
+* **Returns:**
+  The async search index, or None before the first
+  async call.
+* **Return type:**
+  [AsyncSearchIndex]({{< relref "searchindex/#asyncsearchindex" >}})
+
 #### `property messages: list[str] | list[dict[str, str]]`
 
-Returns the full message history.
+Returns every message in the current session, oldest first.
+
+The result is not bounded. For a bounded read of the latest messages,
+use `get_recent(top_k=...)`.

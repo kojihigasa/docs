@@ -55,7 +55,13 @@ and API configuration.
   * **return_score** (*bool*) – Whether to return scores alongside the
     reranked results.
   * **api_config** (*Optional* *[* *Dict* *]* *,* *optional*) – Dictionary containing the API key.
-    Defaults to None.
+    Missing or empty keys fall back to the
+    `COHERE_API_KEY` environment variable. Defaults to None.
+  * **\*\*kwargs** – Passed to the Cohere `Client` and `AsyncClient`, for
+    example `timeout` or `base_url`. A custom `httpx_client` is
+    synchronous, so it goes to the sync client only and `arank`
+    falls back to it; pass `async_httpx_client` (an
+    `httpx.AsyncClient`) to give the async client its own.
 * **Raises:**
   * **ImportError** – If the cohere library is not installed.
   * **ValueError** – If the API key is not provided.
@@ -160,7 +166,10 @@ in a manner that is potentially more relevant to the query’s context.
 * **Parameters:**
   * **query** (*str*) – The user’s search query.
   * **docs** (*Union* *[* *List* *[* *Dict* *[* *str* *,* *Any* *]* *]* *,* *List* *[* *str* *]* *]*) – The list of documents to be ranked,
-    either as dictionaries or strings.
+    either as dictionaries or strings. Dictionaries are ranked on their
+    "content" value.
+* **Raises:**
+  **ValueError** – If a dictionary document has no "content" key.
 * **Returns:**
   The reranked list of documents and optionally associated scores.
 * **Return type:**
@@ -188,7 +197,10 @@ in a manner that is potentially more relevant to the query’s context.
 * **Parameters:**
   * **query** (*str*) – The user’s search query.
   * **docs** (*Union* *[* *List* *[* *Dict* *[* *str* *,* *Any* *]* *]* *,* *List* *[* *str* *]* *]*) – The list of documents to be ranked,
-    either as dictionaries or strings.
+    either as dictionaries or strings. Dictionaries are ranked on their
+    "content" value.
+* **Raises:**
+  **ValueError** – If a dictionary document has no "content" key.
 * **Returns:**
   The reranked list of documents and optionally associated scores.
 * **Return type:**
@@ -246,7 +258,8 @@ and API configuration.
   * **return_score** (*bool*) – Whether to return scores alongside the
     reranked results.
   * **api_config** (*Optional* *[* *Dict* *]* *,* *optional*) – Dictionary containing the API key.
-    Defaults to None.
+    Missing or empty keys fall back to the
+    `VOYAGE_API_KEY` environment variable. Defaults to None.
 * **Raises:**
   * **ImportError** – If the voyageai library is not installed.
   * **ValueError** – If the API key is not provided.
