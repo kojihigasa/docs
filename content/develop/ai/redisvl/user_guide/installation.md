@@ -10,7 +10,7 @@ There are a few ways to install RedisVL. The easiest way is to use pip.
 
 ## Install RedisVL with Pip
 
-Install `redisvl` into your Python (>=3.10) environment using `pip`:
+Install `redisvl` into your Python (>=3.11) environment using `pip`:
 
 ```bash
 $ pip install -U redisvl
@@ -27,13 +27,14 @@ $ pip install redisvl[mistralai]           # Mistral AI embeddings
 $ pip install redisvl[voyageai]            # Voyage AI embeddings and reranking
 $ pip install redisvl[sentence-transformers]  # HuggingFace local embeddings
 $ pip install redisvl[google-genai]        # Google embeddings (Vertex AI + Gemini API)
-$ pip install redisvl[vertexai]            # Google Vertex AI embeddings (legacy; deprecated, multimodal only)
+$ pip install redisvl[vertexai]            # Google Vertex AI embeddings (legacy; deprecated)
 $ pip install redisvl[bedrock]             # AWS Bedrock embeddings
 
 # Other optional features
-$ pip install redisvl[mcp]                 # RedisVL MCP server support (Python 3.10+)
-$ pip install redisvl[langcache]           # LangCache managed service integration
+$ pip install redisvl[mcp]                 # RedisVL MCP server support (Python 3.11+)
+$ pip install redisvl[langcache]           # LangCache managed service integration (deprecated)
 $ pip install redisvl[sql-redis]           # SQL query support
+$ pip install redisvl[otel]                # OpenTelemetry traces and metrics (API only)
 ```
 
 If you use ZSH, remember to escape the brackets:
@@ -53,6 +54,9 @@ To install **all** optional dependencies at once:
 ```bash
 $ pip install redisvl[all]
 ```
+
+> [!NOTE]
+> The `voyageai` package declares support for Python below 3.15, and `sql-redis` for Python below 3.14. On newer versions, `pip` refuses those extras, and `all` with them, until their maintainers lift the limit. `uv` installs them regardless.
 
 ## Install RedisVL from Source
 
@@ -226,7 +230,7 @@ RedisSearchError: Error while fetching llmcache index info:
 User <name> has no permissions to run the 'FT.INFO' command
 ```
 
-Reading a cache is not read-only either. When a cache has a TTL configured — at construction or later via `set_ttl()` — every read that hits refreshes the matched entries’ TTL, so it issues `EXPIRE`. That includes `SemanticCache.check()`, every `EmbeddingsCache` getter, their async equivalents, and the reads a vectorizer performs for you when constructed with `cache=`. `EXPIRE` is in `@write`, not `@read` (measured with `ACL CAT write`), so a lookup-only credential fails on a cache *hit* rather than on the write that populated it.
+Reading a cache is not read-only either. When a cache has a TTL configured — at construction or later via `set_ttl()` — every read that hits refreshes the matched entries’ TTL by default, so it issues `EXPIRE`. That includes `SemanticCache.check()`, every `EmbeddingsCache` getter, their async equivalents, and the reads a vectorizer performs for you when constructed with `cache=`. `EXPIRE` is in `@write`, not `@read` (measured with `ACL CAT write`), so a lookup-only credential fails on a cache *hit* rather than on the write that populated it. `EmbeddingsCache` getters send `EXPIRE` in the same pipeline as the lookup, so for them it fails on a miss too.
 
 Granting the command is only half of it, because the key patterns must permit writes too. Measured on 8.4.5 with `ACL DRYRUN <user> EXPIRE llmcache:abc 60`:
 
@@ -236,7 +240,7 @@ Granting the command is only half of it, because the key patterns must permit wr
 | `+@read +expire ~llmcache:*`   | Permitted                                         |
 | `+@read +expire %R~llmcache:*` | `no permissions to access the 'llmcache:abc' key` |
 
-So `%R~llmcache:*` — the read-only shape the [Key permissions]() table below presents as sufficient for querying — is denied on the key, not the command. `+@read +@write` is unaffected, as is a cache with no TTL. See [Cache LLM Responses]({{< relref "how_to_guides/llmcache" >}}) for the refresh behaviour itself, including that `set_ttl()` starts adding TTLs to entries stored without one.
+So `%R~llmcache:*` — the read-only shape the [Key permissions]() table below presents as sufficient for querying — is denied on the key, not the command. `+@read +@write` is unaffected, as is a cache with no TTL. A `SemanticCache` constructed with `refresh_ttl_on_hit=False`, or a single `check(..., refresh_ttl=False)` call, sends no `EXPIRE` for the matched entries, so the read-only shape works for those lookups; `EmbeddingsCache` getters, including the reads a vectorizer makes with `cache=`, still refresh. See [Cache LLM Responses]({{< relref "how_to_guides/llmcache" >}}) for the refresh behaviour itself, including that `set_ttl()` starts adding TTLs to entries stored without one.
 
 ### "no permissions to run the ‘FT.INFO’ command"
 
@@ -245,6 +249,9 @@ RedisVL does not guess its way around this. A credential that cannot ask whether
 ```python
 cache = SemanticCache(
     name="llmcache",
+    # Use the model that wrote the cache: the schema check is skipped, so a
+    # different model of the same size matches the wrong entries silently.
+    vectorizer=HFTextVectorizer(model="redis/langcache-embed-v2"),
     redis_url="redis://localhost:6379",
     create_index=False,
 )
@@ -258,9 +265,11 @@ The flag also skips the SVS-VAMANA capability probe described above, since that 
 
 ### Provisioning a router
 
-`SemanticRouter` with `create_index=False` writes nothing at all: not the reference vectors for its routes, and not the stored route config that `SemanticRouter.from_existing()` reads. Preparing a router for this mode therefore means constructing it once with a privileged credential — a hand-written `FT.CREATE` is not enough, because the reference vectors have to be embedded and written too. Without them the router matches nothing, which looks like a distance-threshold problem rather than an empty index.
+The `SemanticRouter` constructor with `create_index=False` writes nothing at all: not the reference vectors for its routes, and not the stored route config that `SemanticRouter.from_existing()` reads. Preparing a router for this mode therefore means constructing it once with a privileged credential — a hand-written `FT.CREATE` is not enough, because the reference vectors have to be embedded and written too. Without them the router matches nothing, which looks like a distance-threshold problem rather than an empty index.
 
-Afterwards, `SemanticRouter.from_existing(name, create_index=False)` is the way to attach to it: it recovers the routes and thresholds with `JSON.GET` and needs no `FT.INFO`. The stored config must contain the full route set. Each route’s distance threshold is applied from that recovered list, so an incomplete stored config silently narrows matching — and `add_route()` and `remove_route()` rewrite the stored config from the same list, so mutating an incomplete config permanently drops the omitted routes from the config every other client reads.
+Afterwards, `SemanticRouter.from_existing(name, create_index=False)` is the way to attach to it: it recovers the routes and thresholds with `JSON.GET` and needs no `FT.INFO`. The stored config must contain the full route set. Each route’s distance threshold is applied from that recovered list, so an incomplete stored config silently narrows matching — and `add_route()` and `remove_route()` rewrite the stored config from the same list, so mutating an incomplete config permanently drops the omitted routes from the config every other client reads. `update_route_thresholds()` and `update_routing_config()` change only the thresholds or routing settings in the stored config, and keep the routes stored there.
+
+All four methods write that config with `JSON.SET`, so saving a change needs a credential that may run `JSON.SET` on the `{name}:route_config` key, on a connection to a primary rather than a read-only replica. `add_route()` and `remove_route()` raise without that. `update_route_thresholds()` and `update_routing_config()` instead log a warning and apply the change to that router object only, so a read-only credential can still tune its own router; `from_existing()`, here or in any other process, still loads the old values. A `%R~` key selector does not make the config read-only: Redis does not check key read or write permissions for `JSON.SET`, so a `%R~* +@all` credential still saves the change for every client. Deny the command instead, with `-json.set` or a `+@read`-only command set, or leave the key out of the credential’s `~` patterns.
 
 ### When the schema diverges
 

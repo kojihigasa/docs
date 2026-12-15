@@ -399,7 +399,7 @@ Return the parameters for the query.
 * **Return type:**
   Dict[str, Any]
 
-#### `property query: BaseQuery`
+#### `property query: Self`
 
 Return self as the query object.
 
@@ -539,8 +539,13 @@ distance threshold.
     IP (inner product), and COSINE. By default, L2 distance returns an unbounded value.
     COSINE distance returns a value between 0 and 2. IP returns a value determined by
     the magnitude of the vector. Setting this flag to true converts COSINE and L2 distance
-    to a similarity score between 0 and 1. Note: setting this flag to true for IP will
-    throw a warning since by definition COSINE similarity is normalized IP.
+    to a similarity score between 0 and 1, and converts `distance_threshold` from a
+    `[0, 1]` similarity score using the index’s COSINE or L2 metric when run through
+    `SearchIndex` or `AsyncSearchIndex` (`query`, `batch_query`, or `paginate`).
+    Calling `search(q.query, q.params)` directly does not know the schema metric, so
+    `params` alone uses the COSINE formula. Note: setting this flag to true for IP
+    emits a warning and keeps the COSINE fallback threshold, since by definition COSINE
+    similarity is normalized IP.
 * **Raises:**
   **TypeError** – If filter_expression is not of type redisvl.query.FilterExpression
 
@@ -686,11 +691,17 @@ Set the batch size for the query.
 
 Set the distance threshold for the query.
 
+When `normalize_vector_distance` is True, pass a similarity score in
+`[0, 1]`; `SearchIndex` and `AsyncSearchIndex` (`query`,
+`batch_query`, and `paginate`) convert it using the index’s COSINE or
+L2 metric, while `params` alone uses the COSINE formula.
+
 * **Parameters:**
   **distance_threshold** (*float*) – Vector distance threshold.
 * **Raises:**
-  * **TypeError** – If distance_threshold is not a float or int
-  * **ValueError** – If distance_threshold is negative
+  * **TypeError** – If distance_threshold is not a real number, or is a bool
+  * **ValueError** – If distance_threshold is negative or NaN, or above 1
+        when normalize_vector_distance is True
 
 #### `set_epsilon(epsilon)`
 
@@ -882,7 +893,7 @@ Return the parameters for the query.
 * **Return type:**
   Dict[str, Any]
 
-#### `property query: BaseQuery`
+#### `property query: Self`
 
 Return self as the query object.
 
@@ -1271,7 +1282,7 @@ Get the text weights.
 
 ## HybridQuery
 
-### `class HybridQuery(text, text_field_name, vector, vector_field_name, vector_param_name='vector', text_scorer='BM25STD', yield_text_score_as=None, vector_search_method=None, knn_ef_runtime=10, range_radius=None, range_epsilon=0.01, yield_vsim_score_as=None, filter_expression=None, combination_method=None, rrf_window=20, rrf_constant=60, linear_alpha=0.3, yield_combined_score_as=None, dtype='float32', num_results=10, return_fields=None, stopwords='english', text_weights=None)`
+### `class HybridQuery(text, text_field_name, vector, vector_field_name, vector_param_name='vector', text_scorer='BM25STD', yield_text_score_as=None, vector_search_method=None, knn_ef_runtime=None, range_radius=None, range_epsilon=None, yield_vsim_score_as=None, filter_expression=None, combination_method=None, rrf_window=20, rrf_constant=60, linear_alpha=0.3, yield_combined_score_as=None, dtype='float32', num_results=10, return_fields=None, stopwords='english', text_weights=None)`
 
 Bases: `object`
 
@@ -1320,21 +1331,24 @@ Instantiates a HybridQuery object.
     see [https://redis.io/docs/latest/develop/ai/search-and-query/advanced-concepts/scoring/](https://redis.io/docs/latest/develop/ai/search-and-query/advanced-concepts/scoring/)
   * **yield_text_score_as** (*str* *|* *None*) – The name of the field to yield the text score as.
   * **vector_search_method** (*Literal* *[* *'KNN'* *,*  *'RANGE'* *]*  *|* *None*) – The vector search method to use. Options are {KNN, RANGE}. Defaults to None.
-  * **knn_ef_runtime** (*int*) – The exploration factor parameter for HNSW, optional if vector_search_method is "KNN".
-  * **range_radius** (*float* *|* *None*) – The search radius to use, required if vector_search_method is "RANGE".
-  * **range_epsilon** (*float*) – The epsilon value to use, optional if vector_search_method is "RANGE"; defines the
-    accuracy of the search.
+  * **knn_ef_runtime** (*int* *|* *None*) – The exploration factor for HNSW when vector_search_method is "KNN".
+    Defaults to None, which omits EF_RUNTIME and uses the index’s configured value.
+  * **range_radius** (*float* *|* *None*) – The search radius, required if vector_search_method is "RANGE". Zero is valid.
+  * **range_epsilon** (*float* *|* *None*) – The search accuracy parameter for HNSW and SVS-VAMANA when
+    vector_search_method is "RANGE". Defaults to None, which omits EPSILON and uses the index’s configured value.
   * **yield_vsim_score_as** (*str* *|* *None*) – The name of the field to yield the vector similarity score as.
   * **filter_expression** (*str* *|* [*FilterExpression*]({{< relref "filter/#filterexpression" >}}) *|* *None*) – The filter expression to use for both the text and vector searches. Defaults to None.
   * **combination_method** (*Literal* *[* *'RRF'* *,*  *'LINEAR'* *]*  *|* *None*) – The combination method to use. Options are {RRF, LINEAR}. If not specified, the server
-    defaults to RRF. If "RRF" is specified, then at least one of rrf_window or rrf_constant must be
+    defaults to RRF. If only yield_combined_score_as is set, RRF is sent explicitly so the alias
+    reaches the server. If "RRF" is specified, then at least one of rrf_window or rrf_constant must be
     provided. If "LINEAR" is specified, then at least one of linear_alpha or linear_beta must be
     provided.
   * **rrf_window** (*int*) – The window size to use for the reciprocal rank fusion (RRF) combination method. Limits
     fusion scope.
   * **rrf_constant** (*int*) – The constant to use for the reciprocal rank fusion (RRF) combination method. Controls decay
     of rank influence.
-  * **linear_alpha** (*float*) – The weight of the text query for the linear combination method (LINEAR).
+  * **linear_alpha** (*float*) – The weight of the text query for the linear combination method (LINEAR). Both the text and
+    vector searches still run at 0 and 1, so use VectorQuery or TextQuery when only one is needed.
   * **yield_combined_score_as** (*str* *|* *None*) – The name of the field to yield the combined score as.
   * **dtype** (*str*) – The data type of the vector. Defaults to "float32".
   * **num_results** (*int* *|* *None*) – The number of results to return.
@@ -1354,7 +1368,6 @@ Instantiates a HybridQuery object.
     within the query text. Defaults to None, as no modifications will be made to the
     text_scorer score.
 * **Raises:**
-  * **ImportError** – If redis-py>=7.1.0 is not installed.
   * **TypeError** – If the stopwords are not a set, list, or tuple of strings.
   * **ValueError** – If the text string is empty, or if the text string becomes empty after
         stopwords are removed.
@@ -1443,7 +1456,8 @@ A query for running a full text search, along with an optional filter expression
     within the query text. Defaults to None, as no modifications will be made to the
     text_scorer score.
 * **Raises:**
-  * **ValueError** – if stopwords language string cannot be loaded.
+  * **ValueError** – If the text is empty after stopword filtering, or the
+        stopwords language string cannot be loaded.
   * **TypeError** – If stopwords is not a valid iterable set of strings.
 
 #### `dialect(dialect)`
@@ -1689,7 +1703,7 @@ The filter expression for the query.
 
 Return the query parameters.
 
-#### `property query: BaseQuery`
+#### `property query: Self`
 
 Return self as the query object.
 
@@ -1962,7 +1976,7 @@ The filter expression for the query.
 
 Return the query parameters.
 
-#### `property query: BaseQuery`
+#### `property query: Self`
 
 Return self as the query object.
 
@@ -2213,7 +2227,7 @@ The filter expression for the query.
 
 Return the query parameters.
 
-#### `property query: BaseQuery`
+#### `property query: Self`
 
 Return self as the query object.
 
