@@ -10,6 +10,28 @@ Extensions are opinionated, higher-level abstractions built on RedisVL’s core 
 
 You don’t need to understand schemas, indexes, or queries to use extensions—they handle that complexity for you.
 
+## Choosing a Vectorizer
+
+`SemanticCache`, `SemanticMessageHistory` and `SemanticRouter` embed text, so each needs a [vectorizer]({{< relref "utilities" >}}). Pass one explicitly:
+
+```python
+from redisvl.extensions.cache.llm import SemanticCache
+from redisvl.utils.vectorize import HFTextVectorizer
+
+cache = SemanticCache(
+    name="llmcache",
+    vectorizer=HFTextVectorizer(model="redis/langcache-embed-v2"),
+)
+```
+
+`redis/langcache-embed-v2` is trained for matching cache prompts. Any vectorizer works, including hosted providers that need no local model.
+
+Leaving the argument out is deprecated. The extension still falls back to a local Hugging Face model, which needs the `sentence-transformers` extra and downloads the model on first use: `redis/langcache-embed-v1` for `SemanticCache`, and `sentence-transformers/all-mpnet-base-v2` for the other two. It also emits a `DeprecationWarning` naming the model. A future major release will require the argument.
+
+Stored data only matches queries embedded with the model that wrote it. If you relied on the fallback, pass that same model explicitly to keep using what you have stored. Two models with the same output size, such as `langcache-embed-v1` and `-v2`, fit the same index without an error, so a mismatch shows up only as wrong matches. To move a cache to a different model of the same output size, call `clear()` and let it refill; if the size differs, call `delete()` and construct the cache again with the new vectorizer. `overwrite=True` rebuilds the index but keeps the stored entries and their old vectors. Distances also differ between models, so check your distance threshold after switching.
+
+This migration assumes RedisVL manages the index. With `create_index=False`, `delete()` raises, and `SemanticCache.clear()` deletes every key under the cache name’s prefix: if that name is an alias onto an index with a different prefix, clearing leaves the old vectors in the index and can remove unrelated keys. Coordinate a model change with whoever provisions the index instead; [What an attach-only instance may still do](../user_guide/installation.md#what-an-attach-only-instance-may-still-do) explains how each `clear()` chooses its keys.
+
 ## Semantic Cache
 
 LLM API calls are expensive and slow. If users ask similar questions, you’re paying to generate similar answers repeatedly. Semantic caching solves this by storing responses and returning cached answers when similar prompts are seen again.
@@ -32,9 +54,12 @@ In applications serving multiple users or contexts, you often want separate cach
 
 ### Redis vs LangCache managed service
 
+> [!WARNING]
+> `LangCacheSemanticCache` is deprecated because the Redis LangCache service is approaching end of life, and it will be removed in a future release. For a managed replacement, use [Redis Iris Playbooks](https://redis.io/agent-playbooks/) through the [`redis-iris`](https://pypi.org/project/redis-iris/) SDK. To run the cache yourself, use `SemanticCache` with a Redis 8 database.
+
 `SemanticCache` stores data in your Redis deployment and uses RedisVL’s search index under the hood—you control sizing, networking, and advanced filtering with [FilterExpression]({{< relref "../api/filter" >}}).
 
-If you prefer a hosted semantic cache that is operated as a service you can use `LangCacheSemanticCache` (install `redisvl[langcache]`). It uses the LangCache API endpoint instead of Redis directly. While these are similar, they do not share all the same properties. Refer to [Cache LLM Responses]({{< relref "../user_guide/how_to_guides/llmcache" >}}) to see `SemanticCache` in detail, and [Use LangCache as the LLM Cache Backend]({{< relref "../user_guide/how_to_guides/langcache_semantic_cache" >}}) covers `LangCacheSemanticCache` in detail.
+`LangCacheSemanticCache` is the deprecated hosted alternative. It uses the LangCache API endpoint instead of Redis directly. While these are similar, they do not share all the same properties. Refer to [Cache LLM Responses]({{< relref "../user_guide/how_to_guides/llmcache" >}}) to see `SemanticCache` in detail, and [Use LangCache as the LLM Cache Backend]({{< relref "../user_guide/how_to_guides/langcache_semantic_cache" >}}) covers `LangCacheSemanticCache` in detail.
 
 ## Embeddings Cache
 
