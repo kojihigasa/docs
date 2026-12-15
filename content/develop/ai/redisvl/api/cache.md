@@ -10,7 +10,7 @@ aliases:
 
 <a id="semantic-cache-api"></a>
 
-### `class SemanticCache(name='llmcache', distance_threshold=0.1, ttl=None, vectorizer=None, filterable_fields=None, redis_client=None, redis_url='redis://localhost:6379', connection_kwargs=None, overwrite=False, create_index=True, **kwargs)`
+### `class SemanticCache(name='llmcache', distance_threshold=0.1, ttl=None, vectorizer=None, filterable_fields=None, redis_client=None, redis_url='redis://localhost:6379', connection_kwargs=None, overwrite=False, create_index=True, refresh_ttl_on_hit=True, **kwargs)`
 
 Bases: `BaseLLMCache`
 
@@ -23,11 +23,17 @@ Semantic Cache for Large Language Models.
     Defaults to "llmcache".
   * **distance_threshold** (*float* *,* *optional*) – Semantic distance threshold for the
     cache in Redis COSINE units [0-2], where lower values indicate stricter
-    matching. Defaults to 0.1.
+    matching. The threshold is compared with the
+    distance Redis reports, which on FLOAT16 and BFLOAT16 vectors can
+    fall a little outside [0-2], so 0 and 2 are not exact at the edges. Defaults to 0.1.
   * **ttl** (*Optional* *[* *int* *]* *,* *optional*) – The time-to-live for records cached
     in Redis. Defaults to None.
   * **vectorizer** (*Optional* *[* *BaseVectorizer* *]* *,* *optional*) – The vectorizer for the cache.
-    Defaults to HFTextVectorizer.
+    Pass one explicitly. Omitting it is deprecated: it falls back to
+    `HFTextVectorizer(model="redis/langcache-embed-v1")`
+    with a `DeprecationWarning`, and a future major release will make it
+    required. Data already stored under the fallback only matches queries
+    embedded with that same model.
   * **filterable_fields** (*Optional* *[* *List* *[* *Dict* *[* *str* *,* *Any* *]* *]* *]*) – An optional list of RedisVL fields
     that can be used to customize cache retrieval with filters.
   * **redis_client** (*Optional* *[* *Redis* *]* *,* *optional*) – A redis client connection instance.
@@ -42,35 +48,49 @@ Semantic Cache for Large Language Models.
     index exists, compares the live schema against this one, and runs
     `FT.CREATE` if it is absent. When False it does none of these
     and issues no index command at all: the index must already exist
-    with a compatible schema. A live index whose prefix or storage
+    with a compatible schema, including a COSINE vector field, since
+    thresholds are COSINE distances. A live index whose prefix or storage
     type differs from this schema is not detected and produces empty
     results rather than an error. Use this when the index is managed
     externally, or when the credential cannot run `FT.INFO`. See
     [Install RedisVL]({{< relref "../user_guide/installation" >}}) for the ACL details. Defaults to
     true.
+  * **refresh_ttl_on_hit** (*bool*) – Whether cache hits refresh matched
+    entries’ TTL by default. Defaults to True.
 * **Raises:**
   * **TypeError** – If an invalid vectorizer is provided.
   * **TypeError** – If the TTL value is not an int.
-  * **ValueError** – If the threshold is not between 0 and 2 (Redis COSINE distance).
+  * **TypeError** – If the threshold is not a real number, or is a bool.
+  * **ValueError** – If the threshold is not between 0 and 2 (Redis COSINE
+        distance), or is NaN.
   * **ValueError** – If existing schema does not match new schema and overwrite is False.
   * **ValueError** – If both create_index is False and overwrite is True.
 
 ```python
 from redisvl.extensions.cache.llm import SemanticCache
+from redisvl.utils.vectorize import HFTextVectorizer
+
+vectorizer = HFTextVectorizer(model="redis/langcache-embed-v2")
 
 # RedisVL creates the index if it is missing
-cache = SemanticCache(name="llmcache", redis_url="redis://localhost:6379")
-
-# the index is managed externally, or this credential cannot run
-# FT.INFO -- assume the index exists and issue no index command
 cache = SemanticCache(
     name="llmcache",
+    vectorizer=vectorizer,
+    redis_url="redis://localhost:6379",
+)
+
+# the index is managed externally, or this credential cannot run
+# FT.INFO -- assume the index exists and issue no index command.
+# The vectorizer must be the model that populated the index.
+cache = SemanticCache(
+    name="llmcache",
+    vectorizer=vectorizer,
     redis_url="redis://localhost:6379",
     create_index=False,
 )
 ```
 
-#### `async acheck(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None)`
+#### `async acheck(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, *, refresh_ttl=None)`
 
 Async check the semantic cache for results similar to the specified prompt
 or vector.
@@ -94,7 +114,11 @@ LLM responses.
     that can be used to filter cache results. Defaults to None and
     the full cache will be searched.
   * **distance_threshold** (*Optional* *[* *float* *]*) – The threshold for semantic
-    vector distance.
+    vector distance, in Redis COSINE units [0-2]. Defaults to None,
+    which uses the cache’s threshold.
+  * **refresh_ttl** (*Optional* *[* *bool* *]*) – Whether this cache hit should refresh
+    matched entries’ TTL. If None, uses the cache-level
+    refresh_ttl_on_hit setting.
 * **Returns:**
   A list of dicts containing the requested
   : return fields for each similar cached response.
@@ -104,6 +128,8 @@ LLM responses.
   * **ValueError** – If neither a prompt nor a vector is specified.
   * **ValueError** – if ‘vector’ has incorrect dimensions.
   * **TypeError** – If return_fields is not a list when provided.
+  * **TypeError** – If distance_threshold is not a real number, or is a bool.
+  * **ValueError** – If distance_threshold is not between 0 and 2, or is NaN.
 
 ```python
 response = await cache.acheck(
@@ -228,7 +254,7 @@ await cache.aupdate(
 )
 ```
 
-#### `check(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None)`
+#### `check(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, *, refresh_ttl=None)`
 
 Checks the semantic cache for results similar to the specified prompt
 or vector.
@@ -252,7 +278,11 @@ LLM responses.
     that can be used to filter cache results. Defaults to None and
     the full cache will be searched.
   * **distance_threshold** (*Optional* *[* *float* *]*) – The threshold for semantic
-    vector distance.
+    vector distance, in Redis COSINE units [0-2]. Defaults to None,
+    which uses the cache’s threshold.
+  * **refresh_ttl** (*Optional* *[* *bool* *]*) – Whether this cache hit should refresh
+    matched entries’ TTL. If None, uses the cache-level
+    refresh_ttl_on_hit setting.
 * **Returns:**
   A list of dicts containing the requested
   : return fields for each similar cached response.
@@ -262,6 +292,8 @@ LLM responses.
   * **ValueError** – If neither a prompt nor a vector is specified.
   * **ValueError** – if ‘vector’ has incorrect dimensions.
   * **TypeError** – If return_fields is not a list when provided.
+  * **TypeError** – If distance_threshold is not a real number, or is a bool.
+  * **ValueError** – If distance_threshold is not between 0 and 2, or is NaN.
 
 ```python
 response = cache.check(
@@ -348,7 +380,9 @@ Sets the semantic distance threshold for the cache.
   **distance_threshold** (*float*) – The semantic distance threshold for
   the cache.
 * **Raises:**
-  **ValueError** – If the threshold is not between 0 and 2 (Redis COSINE distance).
+  * **TypeError** – If the threshold is not a real number, or is a bool.
+  * **ValueError** – If the threshold is not between 0 and 2 (Redis COSINE
+        distance), or is NaN.
 * **Return type:**
   None
 
@@ -499,7 +533,7 @@ Initialize a LangCache semantic cache.
   * **ImportError** – If the langcache package is not installed.
   * **ValueError** – If cache_id or api_key is not provided.
 
-#### `async acheck(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, attributes=None)`
+#### `async acheck(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, attributes=None, *, refresh_ttl=None)`
 
 Async check the cache for semantically similar prompts.
 
@@ -515,12 +549,17 @@ Async check the cache for semantically similar prompts.
     If "normalized", uses (1.0 - distance_threshold) ([0,1] -> [0,1]).
   * **attributes** (*Optional* *[* *Dict* *[* *str* *,* *Any* *]* *]*) – LangCache attributes to filter by.
     Note: Attributes must be pre-configured in your LangCache instance.
+  * **refresh_ttl** (*Optional* *[* *bool* *]*) – Not supported by LangCache; ignored
+    with a warning if set.
 * **Returns:**
   List of matching cache entries.
 * **Return type:**
   List[Dict[str, Any]]
 * **Raises:**
-  **ValueError** – If prompt is not provided.
+  * **ValueError** – If prompt is not provided.
+  * **TypeError** – If distance_threshold is not a real number, or is a bool.
+  * **ValueError** – If distance_threshold is NaN or outside its scale’s
+        range: [0, 1] for "normalized", [0, 2] for "redis".
 
 #### `async aclear()`
 
@@ -619,7 +658,7 @@ This method will raise NotImplementedError.
 * **Return type:**
   None
 
-#### `check(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, attributes=None)`
+#### `check(prompt=None, vector=None, num_results=1, return_fields=None, filter_expression=None, distance_threshold=None, attributes=None, *, refresh_ttl=None)`
 
 Check the cache for semantically similar prompts.
 
@@ -635,12 +674,17 @@ Check the cache for semantically similar prompts.
     If "normalized", uses (1.0 - distance_threshold) ([0,1] -> [0,1]).
   * **attributes** (*Optional* *[* *Dict* *[* *str* *,* *Any* *]* *]*) – LangCache attributes to filter by.
     Note: Attributes must be pre-configured in your LangCache instance.
+  * **refresh_ttl** (*Optional* *[* *bool* *]*) – Not supported by LangCache; ignored
+    with a warning if set.
 * **Returns:**
   List of matching cache entries.
 * **Return type:**
   List[Dict[str, Any]]
 * **Raises:**
-  **ValueError** – If prompt is not provided.
+  * **ValueError** – If prompt is not provided.
+  * **TypeError** – If distance_threshold is not a real number, or is a bool.
+  * **ValueError** – If distance_threshold is NaN or outside its scale’s
+        range: [0, 1] for "normalized", [0, 2] for "redis".
 
 #### `clear()`
 
